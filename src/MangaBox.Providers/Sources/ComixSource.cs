@@ -318,7 +318,7 @@ internal class ComixSource(
 		}
 
 		manga.Chapters = [..manga.Chapters
-			.DistinctBy(t => t.Number)
+			.DistinctBy(t => t.Id, StringComparer.OrdinalIgnoreCase)
 			.OrderBy(t => t.Number)];
 		return manga;
 	}
@@ -584,10 +584,15 @@ internal class ComixSource(
 
 	private static string[] BuildTags(JsonNode? detail)
 	{
+		// Match Comix's webtoon reader profile, including titles without format tags.
+		var type = Text(detail?["type"]);
+		string[] readerTags = type is "manhwa" or "manhua" ? ["Long Strip"] : [];
+
 		return Titles(detail?["genres"])
 			.Concat(Titles(detail?["demographics"]))
 			.Concat(Titles(detail?["formats"]))
 			.Concat(Titles(detail?["tags"]))
+			.Concat(readerTags)
 			.Where(x => !string.IsNullOrWhiteSpace(x))
 			.Distinct(StringComparer.OrdinalIgnoreCase)
 			.ToArray();
@@ -878,9 +883,18 @@ internal class ComixSource(
 			.ThenBy(GetPageNumber)
 			.ToArray();
 
-		return ExpandLazyPatternPages(
+		var expanded = ExpandLazyPatternPages(
 			doc,
 			ExpandLazyEncodedPages(doc, ExpandLazyNumericPages(doc, pages)));
+		var expected = ParseReaderPageCount(doc);
+		if (expected is > 0 &&
+			!expanded.Select(GetOrdinal).Order().SequenceEqual(Enumerable.Range(1, expected.Value)))
+		{
+			throw new InvalidOperationException(
+				$"Incomplete Comix chapter {chapterUrl}: parsed {expanded.Length} of {expected} reader pages.");
+		}
+
+		return expanded;
 	}
 
 	private ImportPage? ParseReaderPage(HtmlNode pageNode, string chapterUrl)
@@ -1254,14 +1268,10 @@ internal class ComixSource(
 		if (pageCount is null || pageCount <= pages.Length)
 			return pages;
 
-		var template = pages
-			.Select(x => (Page: x, Encoded: TryParseEncodedComixImageUrl(x.Page)))
-			.Where(x => x.Encoded is not null)
-			.Select(x => (x.Page, Encoded: x.Encoded!))
-			.OrderBy(x => GetOrdinal(x.Page))
-			.FirstOrDefault();
-
-		if (template.Encoded is null)
+		var template = ComixImageUrlTemplate.Find(pages
+			.Where(x => IsComixImageUrl(x.Page))
+			.Select(x => (Url: x.Page, Ordinal: GetOrdinal(x))), pageCount.Value);
+		if (template is null)
 			return pages;
 
 		var output = pages
@@ -1273,8 +1283,9 @@ internal class ComixSource(
 			if (output.ContainsKey(pageNumber))
 				continue;
 
-			var token = EncodeComixPageToken(pageNumber);
-			var page = new ImportPage($"{template.Encoded.Prefix}{token}{template.Encoded.Suffix}");
+			var node = doc.DocumentNode.SelectSingleNode($"//*[@data-page='{pageNumber}']");
+			var dimensions = ParseAspectRatio(node?.GetAttributeValue("style", null!));
+			var page = new ImportPage(template.PageUrl(pageNumber), dimensions.width, dimensions.height);
 			page.Headers.Add(new("ordinal", pageNumber.ToString(CultureInfo.InvariantCulture)));
 			ApplyComixImageRequestFlags(page, pageNumber, isV3: HasQueryParameter(page.Page, "v3"));
 			output[pageNumber] = page;
@@ -1424,21 +1435,6 @@ internal class ComixSource(
 			Prefix: match.Groups["prefix"].Value,
 			Token: match.Groups["token"].Value,
 			Suffix: match.Groups["suffix"].Value);
-	}
-
-	private static string EncodeComixPageToken(int pageNumber)
-	{
-		const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-		ReadOnlySpan<char> lowChars = ['j', 'g', 'h', 'm', 'n', 'k', 'l', 'q', 'r', 'i'];
-
-		var highIndex = Math.Clamp((pageNumber / 10) * 4, 0, alphabet.Length - 1);
-		var lowIndex = (pageNumber - 1) % lowChars.Length;
-
-		return string.Create(2, (High: alphabet[highIndex], Low: lowChars[lowIndex]), static (span, state) =>
-		{
-			span[0] = state.High;
-			span[1] = state.Low;
-		});
 	}
 
 	private static void ApplyComixImageRequestFlags(ImportPage page, int ordinal, bool isV3)

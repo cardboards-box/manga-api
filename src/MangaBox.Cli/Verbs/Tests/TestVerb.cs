@@ -381,6 +381,21 @@ internal class TestVerb(
 		_logger.LogInformation("Comix chapter page parsing and request header regression checks passed");
 	}
 
+	/// <summary>Checks alternate releases, long-strip tags and three-digit lazy image URLs without networking.</summary>
+	/// <param name="token">The cancellation token for provider operations.</param>
+	/// <returns>A task that completes when the regression checks pass.</returns>
+	public async Task TestComixSeriesParsing(CancellationToken token)
+	{
+		await ComixSeriesTests.Run(token);
+		_logger.LogInformation("Comix release, long-strip tag and long chapter regression checks passed");
+	}
+
+	/// <summary>Checks both reported Comix series and sample images without database or cache writes.</summary>
+	/// <param name="token">The cancellation token for live requests and downloads.</param>
+	/// <returns>A task that completes when both series pass the live checks.</returns>
+	public Task TestComixSeries(CancellationToken token) =>
+		ComixSeriesHarness.Run(_comix, _proxied, _logger, token);
+
 	/// <summary>Checks solver diagnostics, browser-session failover, retry limits, and cancellation without networking.</summary>
 	/// <param name="token">The cancellation token for the regression harness.</param>
 	/// <returns>A task that completes when all recovery checks pass.</returns>
