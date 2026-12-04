@@ -140,6 +140,12 @@ public class MangaSearchFilter : SearchFilter<MangaOrderBy>
 	public DateTime? CFirstBefore { get; set; } = null;
 
 	/// <summary>
+	/// Filter based on whether the user imported the manga or not
+	/// </summary>
+	[JsonPropertyName("uploadType")]
+	public UploadType? UploadType { get; set; } = null;
+
+	/// <summary>
 	/// Converts the order by enum to a column name
 	/// </summary>
 	/// <param name="key">The order key</param>
@@ -345,18 +351,18 @@ public class MangaSearchFilter : SearchFilter<MangaOrderBy>
 			if (States.Contains(MangaState.Bookmarked))
 			{
 				conditions.Add($"""
-{ (!StatesInclude ? "NOT " : "")}EXISTS (
-			SELECT 1
-			FROM mb_chapter_progress cp
-			JOIN mb_chapters ch ON ch.id = cp.chapter_id
-			WHERE 
-				cp.progress_id = mp.id AND 
-				cp.deleted_at IS NULL AND 
-				ch.deleted_at IS NULL AND 
-				ch.manga_id = m.id AND 
-				COALESCE(array_length(cp.bookmarks, 1), 0) > 0
-		)
-""");
+					{(!StatesInclude ? "NOT " : "")}EXISTS (
+						SELECT 1
+						FROM mb_chapter_progress cp
+						JOIN mb_chapters ch ON ch.id = cp.chapter_id
+						WHERE 
+							cp.progress_id = mp.id AND 
+							cp.deleted_at IS NULL AND 
+							ch.deleted_at IS NULL AND 
+							ch.manga_id = m.id AND 
+							COALESCE(array_length(cp.bookmarks, 1), 0) > 0
+					)
+				""");
 			}
 
 			if (conditions.Count == 0)
@@ -405,6 +411,26 @@ public class MangaSearchFilter : SearchFilter<MangaOrderBy>
 				parameters.Add("cFirstBefore", CFirstBefore.Value);
 				bob.AppendLine("\tAND ext.first_chapter_created <= :cFirstBefore");
 			}
+		}
+
+		void HandleUpload(StringBuilder bob)
+		{
+			if (!ProfileId.HasValue || UploadType is null || UploadType == Types.UploadType.Off)
+				return;
+
+			bob.AppendLine($"""
+				AND{(UploadType == Types.UploadType.Uploaded ? "" : " NOT")} EXISTS (
+					SELECT 1
+					FROM mb_people pe 
+					JOIN mb_manga_relationships r ON r.person_id = pe.id
+					WHERE
+						pe.profile_id = :profileId AND
+						r.manga_id = m.id AND
+						r.deleted_at IS NULL AND
+						pe.deleted_at IS NULL AND
+						r.type = 2
+				)
+			""");
 		}
 
 		parameters = new();
@@ -505,7 +531,8 @@ WHERE
 		HandleStates(bob, parameters);
 		HandlePeople(bob, parameters);
 		HandlePeopleEx(bob, parameters);
-		bob.AppendLine($"""
+		HandleUpload(bob);
+        bob.AppendLine($"""
 ;
 SELECT COUNT(*) FROM tmp_manga_results_{suffix};
 

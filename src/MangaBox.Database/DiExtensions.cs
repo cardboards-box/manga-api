@@ -2,6 +2,7 @@
 
 using Models;
 using Models.Composites;
+using Models.Composites.Reports;
 using Models.Types;
 using Services;
 
@@ -72,7 +73,13 @@ public static class DiExtensions
 				.Enum<MbListError>()
 				.Enum<ContentRating>()
 				.Enum<RelationshipType>()
-				.PolyfillGuidArrays());
+				.PolyfillGuidArrays())
+
+            .AddServices(s =>
+            {
+                s.AddTransient<IReport, ReportUploaded>()
+                 .AddTransient<IReport, ReportTouched>();
+            });
 	}
 
 	private static IDependencyResolver AddType<TModel>(this IDependencyResolver resolver, string type)

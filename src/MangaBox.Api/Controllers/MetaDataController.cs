@@ -152,4 +152,16 @@ public class MetaDataController(
 		var values = LogOrderBy.CreatedAt.Describe(false, false);
 		return Boxed.Ok(values);
 	});
+
+    /// <summary>
+    /// Gets the metadata for the <see cref="UploadType"/> enum
+    /// </summary>
+    /// <returns>All of the enum descriptions</returns>
+    [HttpGet, Route("metadata/upload-type")]
+    [ProducesArray<EnumDescription>]
+    public Task<IActionResult> GetUploadTypes() => Box(() =>
+    {
+        var values = UploadType.Off.Describe(false, false);
+        return Boxed.Ok(values);
+    });
 }
