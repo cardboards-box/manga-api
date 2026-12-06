@@ -78,7 +78,10 @@ public static class DiExtensions
             .AddServices(s =>
             {
                 s.AddTransient<IReport, ReportUploaded>()
-                 .AddTransient<IReport, ReportTouched>();
+                 .AddTransient<IReport, ReportTouched>()
+				 .AddTransient<IReport, ReportTouchedAdmin>()
+				 .AddTransient<IReport, ReportUploadedAdmin>()
+				 .AddTransient<IReport, ReportTagCount>();
             });
 	}
 

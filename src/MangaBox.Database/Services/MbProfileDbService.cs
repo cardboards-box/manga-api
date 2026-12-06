@@ -100,6 +100,14 @@ public interface IMbProfileDbService
 	/// <param name="admin">Whether or not the profile is an administrator</param>
 	/// <returns>The profile that was updated</returns>
 	Task<MbProfile?> Admin(Guid profileId, bool admin);
+
+    /// <summary>
+    /// Gets the manga wrapped for the given user
+    /// </summary>
+    /// <param name="profileId">The ID of the profile to fetch the wrapped for</param>
+    /// <param name="currentYear">The optional year for the report (defaults to the current year)</param>
+    /// <returns>The wrapped records for the given user and year</returns>
+    Task<MangaWrapped[]> Wrapped(Guid profileId, int? currentYear = null);
 }
 
 internal class MbProfileDbService(
@@ -245,5 +253,10 @@ WHERE
 
 
         return new MangaBoxType<MbProfile>(item, [..related]);
+    }
+
+    public Task<MangaWrapped[]> Wrapped(Guid profileId, int? currentYear)
+    {
+        return _sql.Get<MangaWrapped>(MangaWrapped.QUERY, new { profileId, currentYear });
     }
 }

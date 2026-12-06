@@ -98,9 +98,41 @@ public class ProfileController(
 	});
 
 	/// <summary>
-	/// A request to update a boolean profile field
+	/// Gets the manga wrapped for the current profile
 	/// </summary>
-	/// <param name="Value">The value to set</param>
-	public record class UpdateBooleanRequest(
+	/// <param name="year">The year for the wrapped</param>
+	/// <returns>The manga wrapped for the profile</returns>
+	[HttpGet, Route("profile/wrapped")]
+	[ProducesArray<MangaWrapped>, ProducesError(404), ProducesError(500)]
+	public Task<IActionResult> Wrapped([FromQuery] int? year) => Box(async () =>
+	{
+		var pid = this.GetProfileId();
+		if (!pid.HasValue) return Boxed.NotFound(nameof(MangaWrapped), "Wrapped not found");
+
+        var wrapped = await _db.Profile.Wrapped(pid.Value, year);
+		return Boxed.Ok(wrapped);
+    });
+
+    /// <summary>
+    /// Gets the manga wrapped for the specified profile
+    /// </summary>
+	/// <param name="id">The ID of the profile to fetch the wrapped for</param>
+    /// <param name="year">The year for the wrapped</param>
+    /// <returns>The manga wrapped for the specified profile</returns>
+    [HttpGet, Route("profile/wrapped/{id}")]
+    [ProducesArray<MangaWrapped>, ProducesError(404), ProducesError(500)]
+    public Task<IActionResult> WrappedAdmin([FromRoute] Guid id, [FromQuery] int? year) => Box(async () =>
+    {
+        if (!this.IsAdmin()) return Boxed.NotFound(nameof(MangaWrapped), "Wrapped not found");
+
+        var wrapped = await _db.Profile.Wrapped(id, year);
+        return Boxed.Ok(wrapped);
+    });
+
+    /// <summary>
+    /// A request to update a boolean profile field
+    /// </summary>
+    /// <param name="Value">The value to set</param>
+    public record class UpdateBooleanRequest(
 		[property: JsonPropertyName("value")] bool Value);
 }
