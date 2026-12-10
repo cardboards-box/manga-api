@@ -219,7 +219,7 @@ internal class ComixHtmlService(
             {
                 instance.SetCookie(parts[0], parts[1]);
                 var cookie = instance.Cookies.First(t => t.Name.EqualsIc(parts[0]));
-                cookie.Domain = ".comix.to";
+                cookie.Domain = "." + ComixSite.LEGACY_DOMAIN;
                 cookie.Path = "/";
                 cookie.Secure = true;
                 cookie.HttpOnly = true;
@@ -332,6 +332,9 @@ internal class ComixHtmlService(
 		var result = await Flared(url, token);
 		if (!IsSecurityCheck(result))
 			return result;
+
+		if (new Uri(url).IdnHost != ComixSite.LEGACY_DOMAIN)
+			throw new InvalidOperationException($"Comix returned a security check for {url}.");
 
 		// A locally unexpired waf_pass can still be rejected by Comix. If that
 		// happens, solve a fresh challenge instead of returning the HTTP 200

@@ -10,7 +10,7 @@ namespace MangaBox.Cli.Verbs.Tests;
 /// <summary>Regression checks for alternate releases, webtoon tags and lazy long chapters.</summary>
 internal static class ComixSeriesTests
 {
-	private const string CHAPTER_URL = "https://comix.to/title/53q1m-title/11884535-chapter-1";
+	private const string CHAPTER_URL = ComixSite.ORIGIN + "/title/53q1m-title/11884535-chapter-1";
 	private const string IMAGE_PREFIX = "bEqPbYfoNT0GmknlFiqfrBpMyrktev6i3R0VvpbI6y4";
 	private const string IMAGE_SUFFIX = "haGDNl";
 
@@ -19,6 +19,19 @@ internal static class ComixSeriesTests
 	/// <returns>A task that completes when every check passes.</returns>
 	public static async Task Run(CancellationToken token)
 	{
+		using var html = new HtmlStub(_ => string.Empty);
+		var source = new ComixSource(html, NullLogger<ComixSource>.Instance);
+		const string PATH = "/title/53q1m-title/11884535-chapter-1?page=2#page-3";
+		foreach (var host in new[] { "comix.to", "comix.li", "comix.st", "comix.ws" })
+		{
+			var url = $"https://{host}{PATH}";
+			Require(source.MatchesProvider(url) == (true, "53q1m"), $"Unrecognized reader {host}.");
+			var document = await source.GetHtml(url, token);
+			Require(document.FlareSolution.Url == ComixSite.ORIGIN + PATH, $"Lost reader path for {host}.");
+		}
+		Require(!source.MatchesProvider("https://mycomix.info" + PATH).matches, "Directory matched as a reader.");
+		Require(!source.MatchesProvider("https://comix.li.example.org" + PATH).matches, "Unrelated host matched.");
+
 		await CheckReleases("manhwa", true, token);
 		await CheckReleases("manhua", true, token);
 		await CheckReleases("manga", false, token);

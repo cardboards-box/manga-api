@@ -35,7 +35,7 @@ public static class DiExtensions
             ["pragma"] = ["no-cache"],
             ["priority"] = ["u=1, i"],
             ["referer"] = [referer],
-            ["origin"] = ["https://comix.to"],
+            ["origin"] = [ComixSite.LEGACY_ORIGIN],
             ["sec-ch-ua"] = ["\"Not=A?Brand\"", "v=\"99\", \"Google Chrome\"", $"v=\"{verFirst}\", \"Chromium\"", $"v=\"{verFirst}\""],
             ["sec-ch-ua-arch"] = ["\"x86\""],
             ["sec-ch-ua-bitness"] = ["\"64\""],

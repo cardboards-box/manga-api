@@ -17,7 +17,6 @@ internal class ComixSource(
     IComixHtmlService _api,
 	ILogger<ComixSource> _logger) : BaseMangaSource<ComixSource>, IComixSource
 {
-	private const string COMIX_HOME_URL = "https://comix.to";
 	private const string COMIX_REMOVE_ORIGIN_HEADER = "comix-remove-origin";
 	private const string COMIX_FALLBACK_HEADER = "comix-fallback";
 	private const string COMIX_PROXY_WORKLOAD = "Comix";
@@ -34,11 +33,11 @@ internal class ComixSource(
 		AllowTrailingCommas = true,
 	};
 
-	public override string HomeUrl => COMIX_HOME_URL;
+	public override string HomeUrl => ComixSite.ORIGIN;
 
 	public override string Provider => "comix-to";
 
-	public override string Name => "Comix.to";
+	public override string Name => "Comix";
 
 	public override bool UseFlareImages => false;
 
@@ -48,7 +47,7 @@ internal class ComixSource(
 
 	public Task<FlareHtmlDocument> GetHtml(string url, CancellationToken token)
 	{
-		return _api.GetHtml(url, token);
+		return _api.GetHtml(ComixSite.CanonicalUrl(url), token);
     }
 
     public override async Task<DownloadResult> DownloadImage(
@@ -57,6 +56,7 @@ internal class ComixSource(
 		Dictionary<string, string>? headers,
 		CancellationToken token)
 	{
+		url = ComixSite.CanonicalUrl(url);
 		var fallbackEnabled = headers?.ContainsKey(COMIX_FALLBACK_HEADER) == true;
 		var affinity = ImageProxyAffinity(headers, url);
 		var requestHeaders = PrepareComixHeaders(headers, url);
@@ -67,7 +67,7 @@ internal class ComixSource(
 		var plainImage = IsPlainComixImageUrl(url);
 		var canRefresh = plainImage &&
 			Uri.TryCreate(chapterUrl, UriKind.Absolute, out var chapterUri) &&
-			chapterUri.Scheme == Uri.UriSchemeHttps && chapterUri.Host.Equals("comix.to", StringComparison.OrdinalIgnoreCase) &&
+			ComixSite.IsReader(chapterUri) &&
 			chapterUri.AbsolutePath.StartsWith("/title/", StringComparison.Ordinal) &&
 			int.TryParse(headers?.GetValueOrDefault("ordinal"), out var ordinal) && ordinal > 0;
 
@@ -373,15 +373,12 @@ internal class ComixSource(
 
 	public override (bool matches, string? part) MatchesProvider(string url)
 	{
-		string URL = $"{HomeUrl}/title/";
-		if (!url.StartsWith(URL, StringComparison.InvariantCultureIgnoreCase))
+		if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ComixSite.IsReader(uri) ||
+			!uri.AbsolutePath.StartsWith("/title/", StringComparison.OrdinalIgnoreCase))
 			return (false, null);
 
-		var parts = url[URL.Length..].Split("-", StringSplitOptions.RemoveEmptyEntries);
-		if (parts.Length == 0)
-			return (false, null);
-
-		return (true, parts.First());
+		var id = uri.AbsolutePath["/title/".Length..].Split('-', '/')[0];
+		return id.Length == 0 ? (false, null) : (true, id);
 	}
 
 	public override async Task PostProcessDownload(DownloadResult result, string path, CancellationToken token)
@@ -447,9 +444,7 @@ internal class ComixSource(
 			Text(initialData?["manga"]?["hid"]) ??
 			requestedId;
 
-		var homePage = Text(detail?["url"]) ?? baseUrl;
-		if (!homePage.StartsWith("http", StringComparison.InvariantCultureIgnoreCase))
-			homePage = AbsoluteUrl(homePage, HomeUrl) ?? baseUrl;
+		var homePage = AbsoluteUrl(Text(detail?["url"]), HomeUrl) ?? baseUrl;
 		var cover = Text(detail?["poster"]?["large"]) ??
 			Text(detail?["poster"]?["medium"]) ??
 			root.SelectSingleNode("//div[contains(@class,'poster')]//img")?.GetAttributeValue("src", string.Empty) ??
@@ -555,7 +550,7 @@ internal class ComixSource(
 
 		var attributes = new List<ImportAttribute>
 		{
-			new("source", "comix.to"),
+			new("source", ComixSite.DOMAIN),
 			new("ordinal", index.ToString(CultureInfo.InvariantCulture))
 		};
 
@@ -602,7 +597,6 @@ internal class ComixSource(
 	{
 		var attributes = new List<ImportAttribute>();
 
-		//Add(attributes, "source", "comix.to");
 		Add(attributes, "type", Text(detail?["type"]));
 		Add(attributes, "status", Text(detail?["status"]));
 		Add(attributes, "originalLanguage", Text(detail?["originalLanguage"]));
@@ -808,7 +802,7 @@ internal class ComixSource(
 			return null;
 
 		if (url.StartsWithIc("http"))
-			return url;
+			return ComixSite.CanonicalUrl(url);
 
 		return $"{baseUrl.TrimEnd('/')}/{url.TrimStart('/')}";
 	}
@@ -1454,7 +1448,7 @@ internal class ComixSource(
 		if (ordinal % 4 != 0)
 			return;
 
-		page.Headers.Add(new("Origin", COMIX_HOME_URL));
+		page.Headers.Add(new("Origin", ComixSite.ORIGIN));
 		if (!page.Page.Contains('#'))
 			page.Page += "#scrambled";
 	}
@@ -1490,7 +1484,12 @@ internal class ComixSource(
 	private static Dictionary<string, string> PrepareComixHeaders(Dictionary<string, string>? headers, string url)
 	{
 		var output = new Dictionary<string, string>(headers ?? [], StringComparer.InvariantCultureIgnoreCase);
-		output.TryAdd("Referer", COMIX_HOME_URL);
+		foreach (var key in new[] { "Origin", "Referer" })
+		{
+			if (output.TryGetValue(key, out var value))
+				output[key] = ComixSite.CanonicalUrl(value);
+		}
+		output.TryAdd("Referer", ComixSite.ORIGIN);
 		output.TryAdd("User-Agent", PolyfillExtensions.USER_AGENT);
 		foreach (var (key, value) in PolyfillExtensions.HEADERS_FOR_REFERS)
 			output.TryAdd(key, value);

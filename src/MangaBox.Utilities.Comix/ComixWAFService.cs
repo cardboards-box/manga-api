@@ -1,4 +1,4 @@
-﻿namespace MangaBox.Utilities.Comix;
+namespace MangaBox.Utilities.Comix;
 
 /// <summary>
 /// A service for bypassing Comix WAF (Web Application Firewall) protections (rotated images)
@@ -47,9 +47,9 @@ internal class ComixWAFService(
 
     public static Action<HttpRequestMessage> Message(ComixWAF waf)
     {
-        var url = waf.Url.TrimStart("https://comix.to").ToString();
+        var url = waf.Url.TrimStart(ComixSite.LEGACY_ORIGIN).ToString();
         var encode = Uri.EscapeDataString(url);
-        url = $"https://comix.to/@waf/challenge?return=" + encode;
+        url = ComixSite.LEGACY_ORIGIN + "/@waf/challenge?return=" + encode;
 
         var verFirst = waf.ChromeVersion.Split('.').First();
 
@@ -136,7 +136,7 @@ internal class ComixWAFService(
         MangaBox.Services.Imaging.ProxyEndpoint? proxy,
         CancellationToken token)
     {
-        const string URL = "https://comix.to/@waf/generate";
+        const string URL = ComixSite.LEGACY_ORIGIN + "/@waf/generate";
         return _api.Get<ComixWAFGenerate>(URL, Request(waf, proxy), token: token);
     }
 
@@ -155,7 +155,7 @@ internal class ComixWAFService(
         try
         {
             var request = new ComixWAFVerifyRequest(id, angle);
-            var builder = _api.Create("https://comix.to/@waf/verify", null, "POST", token)
+            var builder = _api.Create(ComixSite.LEGACY_ORIGIN + "/@waf/verify", null, "POST", token)
                 .Body(request)
                 .Message(Message(waf));
             if (proxy is not null)

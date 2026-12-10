@@ -1,4 +1,4 @@
-﻿namespace MangaBox.Cli.Verbs.Tests;
+namespace MangaBox.Cli.Verbs.Tests;
 
 using Database;
 using Models;
@@ -289,7 +289,7 @@ internal class TestVerb(
 	{
 		Task BasicTest(CancellationToken token)
 		{
-			const string URL = "https://comix.to/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step";
+			const string URL = ComixSite.ORIGIN + "/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step";
 			return TestSource(_comix, URL, true, token, null);
 		}
 
@@ -298,8 +298,8 @@ internal class TestVerb(
 			const string DIR = "debug";
 			string[] urls =
 			[
-				"https://comix.to/title/yrqn-mangatitle/8884381-chapter-1",
-				"https://comix.to/title/vvnqy-mangatitle/5634451-chapter-1"
+				ComixSite.ORIGIN + "/title/yrqn-mangatitle/8884381-chapter-1",
+				ComixSite.ORIGIN + "/title/vvnqy-mangatitle/5634451-chapter-1"
 			];
 
 			if (!Directory.Exists(DIR))
@@ -331,7 +331,7 @@ internal class TestVerb(
 	public async Task TestComixChapter(CancellationToken token)
 	{
 		var chapterId = Guid.Parse("0a268321-6ef2-496c-b8d4-f132ec64b677");
-		const string URL = "https://comix.to/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step/10062673-chapter-21";
+		const string URL = ComixSite.ORIGIN + "/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step/10062673-chapter-21";
 		var stored = await _db.Chapter.FetchWithRelationships(chapterId);
 		var storedImages = stored?.GetItems<MbImage>()?.OrderBy(x => x.Ordinal).ToArray() ?? [];
 		_logger.LogInformation(
@@ -346,7 +346,7 @@ internal class TestVerb(
 		var pages = await _comix.ChapterPages(URL, token);
 		var legacyPages = await _comix.ChapterPages("0qqxl", "10062673", token);
 		var chapterTwoPages = await _comix.ChapterPages(
-			"https://comix.to/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step/10629603-chapter-2",
+			ComixSite.ORIGIN + "/title/0qqxl-the-reincarnated-girl-wants-to-start-from-the-very-first-step/10629603-chapter-2",
 			token);
 		_logger.LogInformation(
 			"Canonical pages={PageCount}, first={FirstPage}; legacy pages={LegacyPageCount}, first={LegacyFirstPage}; chapter 2 pages={ChapterTwoPageCount}, first={ChapterTwoFirstPage}",
@@ -475,7 +475,7 @@ internal class TestVerb(
 			//"https://mangadex.org/title/129c90ca-b997-4789-a748-e8765bc67a65/ichinichi-goto-ni-tsun-ga-hetteku-tsuntsuntsuntsuntsuntsuntsuntsuntsuntsuntsundere-joshi",
 			//"https://mangadex.org/title/fc0a7b86-992e-4126-b30f-ca04811979bf/the-unrivaled-mememori-kun",
 			//"https://weebdex.org/title/b1e1fv77hs",
-			//"https://comix.to/title/772k0-tensei-shitara-ponkotsu-maid-to-yobarete-imashita-zense-no-arekore-wo-mochikomi-wo-yashiki-kaikaku-shimasu",
+			//ComixSite.ORIGIN + "/title/772k0-tensei-shitara-ponkotsu-maid-to-yobarete-imashita-zense-no-arekore-wo-mochikomi-wo-yashiki-kaikaku-shimasu",
 			//"https://mangaclash.com/manga/last-boss-yametemita-shujinkou-ni-taosareta-furi-shite-jiyuu-ni-ikitemita",
 			//"https://mangakatana.com/manga/the-great-saints-carefree-journey-to-another-world.27345",
 			//"https://www.natomanga.com/manga/the-great-saint-s-carefree-journey-to-another-world",
@@ -1117,7 +1117,7 @@ internal class TestVerb(
 
 	public Task TestLoad(CancellationToken token)
 	{
-		const string URL = "https://comix.to/title/e93mr-tensei-youjo-wa-owabi-cheat-de-isekai-going-my-way";
+		const string URL = ComixSite.ORIGIN + "/title/e93mr-tensei-youjo-wa-owabi-cheat-de-isekai-going-my-way";
 		return TestSource(URL, true, token);
     }
 

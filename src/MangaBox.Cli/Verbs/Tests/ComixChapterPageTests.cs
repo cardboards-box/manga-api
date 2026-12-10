@@ -10,7 +10,7 @@ namespace MangaBox.Cli.Verbs.Tests;
 
 internal static class ComixChapterPageTests
 {
-    private const string ChapterUrl = "https://comix.to/title/68n8-mangatitle/1-chapter-19.1";
+    private const string ChapterUrl = ComixSite.ORIGIN + "/title/68n8-mangatitle/1-chapter-19.1";
     private const string ImagePrefix = "bEqPbYfoKT0GmkHlA1afoD5Y4rUFcsai3R0Vvq7I6y4";
     private const string ImageSuffix = "S5FIHyE";
 
@@ -48,8 +48,8 @@ internal static class ComixChapterPageTests
         var downloader = new DownloadStub();
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["referer"] = "https://comix.to",
-            ["origin"] = "https://comix.to",
+            ["referer"] = ComixSite.ORIGIN,
+            ["origin"] = ComixSite.ORIGIN,
             ["comix-fallback"] = "1"
         };
         using (await source.DownloadImage(downloader, pages[3].Page, headers, token))
