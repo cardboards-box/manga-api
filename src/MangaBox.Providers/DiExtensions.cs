@@ -26,6 +26,7 @@ public static class DiExtensions
 			.AddSource<IWeebDexSource, WeebDexSource>()
 
 			//Register other sources
+			.AddSingleton<ComixCoverService>()
 			.AddSource<IComixSource, ComixSource>()
 			.AddSource<ICubariSource, CubariSource>()
 			.AddSingleton<IWeebCentralRequestService, WeebCentralRequestService>()

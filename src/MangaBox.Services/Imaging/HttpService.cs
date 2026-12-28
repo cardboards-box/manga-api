@@ -135,15 +135,18 @@ internal class HttpService(
 				return new(disposables, url, headers, "Stream came back empty");
 			disposables.Add(response);
 
-			if (!response.IsSuccessStatusCode)
+			var mimeType = MimeType(response.Content.Headers);
+			var challenge = response.Headers.TryGetValues("cf-mitigated", out var values) &&
+				values.Contains("challenge", StringComparer.OrdinalIgnoreCase);
+			if (!response.IsSuccessStatusCode || challenge || mimeType.EqualsIc("text/html"))
 			{
-				var content = await response.Content.ReadAsStringAsync(token);
-				_logger.LogWarning("Failed to download external stream >> {URL} >> {Status}: {Content}",
-					url, response.StatusCode, content);
-				return new(disposables, url, headers, "Failed to download stream: " + content, response);
+				// Error strings also reach the database and downstream indexing logs.
+				var detail = challenge ? "Cloudflare verification required" : mimeType;
+				var error = $"Failed to download stream (HTTP {(int)response.StatusCode}, {detail})";
+				_logger.LogWarning("Failed to download external stream from {Url} >> {Error}", url, error);
+				return new(disposables, url, headers, error, response) { IsChallenge = challenge };
 			}
 
-			var mimeType = MimeType(response.Content.Headers);
 			var fileName = FileName(response.Content.Headers, url, mimeType);
 			var length = response.Content.Headers.ContentLength;
 			var stream = await response.Content.ReadAsStreamAsync(token);

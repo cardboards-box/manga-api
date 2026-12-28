@@ -6,6 +6,7 @@ using MangaBox.Models;
 using MangaBox.Providers.Sources;
 using MangaBox.Services;
 using MangaBox.Services.Imaging;
+using MangaBox.Utilities.Comix;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MangaBox.Cli.Verbs.Tests;
@@ -222,6 +223,8 @@ internal static class ImageCacheHarness
             Require(throttled.Error?.StartsWith("Image is in cooldown period") == true && transport.Requests == beforeRequests &&
                 throttledCover.FailedCount == 1, "Real network/image failure cooldowns must remain enforced.");
 
+		await CheckCoverChallenge(downloading, http, cache, transport, token);
+
         // Invalidation waits for readers, then removes every format in every root.
         foreach (var path in paths.Take(6)) await Write(path, "old copy", path.EndsWith(".gz"), token);
         var open = await images.Get(new MbSource(), new MbManga(), image, null, token);
@@ -239,6 +242,41 @@ internal static class ImageCacheHarness
             "Single-root configuration is no longer compatible.");
         logger.LogInformation("Image cache harness passed: primary/fallback order, raw/gzip, covers, source recovery, relocation, external metadata, ZIPs, concurrent misses and invalidation; no database or network access");
     }
+
+	private static async Task CheckCoverChallenge(
+		ImageService images,
+		IHttpService http,
+		MangaBox.Services.Imaging.ICacheService cache,
+		Transport transport,
+		CancellationToken token)
+	{
+		const string COVER = ComixSite.ORIGIN + "/images/covers/15/8b/test.jpg";
+		using var defaults = new ComixCoverService(http, new());
+		using var direct = new ComixCoverService(http, new() { DirectCovers = true });
+		Require(!defaults.CanDownload(COVER, null) && direct.CanDownload(COVER, null) &&
+			!direct.CanDownload(COVER, new() { [IDownloadService.CHAPTER_URL_HEADER] = "reader" }) &&
+			!direct.CanDownload(COVER, new() { [IDownloadService.CHAPTER_URL_HEADER] = string.Empty }) &&
+			!direct.CanDownload(ComixSite.ORIGIN + "/hi/page", null) &&
+			!direct.CanDownload("https://cache.test/images/covers/test.jpg", null),
+			"Direct covers must require opt-in, the reader host and a cover path without chapter metadata.");
+
+		var image = new MbImage
+		{
+			Id = Guid.NewGuid(),
+			MangaId = Guid.NewGuid(),
+			Url = "https://cache.test/challenge",
+			FailedCount = 50,
+			FailedReason = "<html>old challenge</html>"
+		};
+		using var result = await images.Get(new MbSource(), new MbManga(), image, null, token);
+		Require(result.Stream is null && result.Error?.Contains("Cloudflare") == true &&
+			result.Error.Contains("403") && !result.Error.Contains('<') && image.FailedReason == result.Error &&
+			image.FailedCount == 50 && image.LastFailedAt.HasValue && !cache.GetImageCachePaths(image).Any(File.Exists),
+			"A challenge must trigger cooldown without storing the response body or deleting the cover.");
+		var requests = transport.Requests;
+		using var second = await images.Get(new MbSource(), new MbManga(), image, null, token);
+		Require(second.Stream is null && transport.Requests == requests, "A blocked cover must respect cooldown.");
+	}
 
     /// <summary>Reads through the production image service; forbidden dependencies enforce a cache hit.</summary>
     private static async Task ReadImage(ImageService service, MbImage image, string expected, CancellationToken token)
@@ -333,6 +371,15 @@ internal static class ImageCacheHarness
             {
                 token.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref owner.Requests);
+				if (request.RequestUri?.AbsolutePath == "/challenge")
+				{
+					var blocked = new HttpResponseMessage(HttpStatusCode.Forbidden)
+					{
+						Content = new StringContent("<html>Just a moment...</html>", Encoding.UTF8, "text/html")
+					};
+					blocked.Headers.Add("cf-mitigated", "challenge");
+					return Task.FromResult(blocked);
+				}
                 var zip = request.RequestUri!.AbsolutePath.EndsWith(".zip");
                 var response = new HttpResponseMessage(HttpStatusCode.OK)
                 {

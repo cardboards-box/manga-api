@@ -419,12 +419,21 @@ internal class ImageService(
 				if (image.ChapterId is Guid chapterId)
 				{
 					var chapter = await _db.Chapter.Fetch(chapterId);
-					if (!string.IsNullOrEmpty(chapter?.Url))
-						headers[IDownloadService.CHAPTER_URL_HEADER] = chapter.Url;
+					// Keep chapter requests on the proxy even when their reader URL is missing.
+					headers[IDownloadService.CHAPTER_URL_HEADER] = chapter?.Url ?? string.Empty;
 				}
 			}
 			//Download the image from the source
 			using var download = await loader.Service.DownloadImage(downloader, image.Url, headers, token);
+			if (download.IsChallenge)
+			{
+				// A verification page should delay indexing without counting against the image deletion threshold.
+				image.LastFailedAt = DateTime.UtcNow;
+				image.FailedReason = download.Error;
+				await _db.Image.Update(image);
+				return new(download.Error, image, OverrideOrdinal: overrideOrdinal);
+			}
+
 			//If the image failed, forward the error
 			if (!string.IsNullOrEmpty(download.Error) || download.Stream is null)
 				return await HandleError(download.Error ?? "Stream came back empty!");

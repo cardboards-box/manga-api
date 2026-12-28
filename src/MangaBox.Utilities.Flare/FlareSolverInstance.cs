@@ -236,7 +236,8 @@ public class FlareSolverInstance(
 			throw new HttpRequestException("FlareSolverr returned no solution.");
 
 		if (data.Solution.Status < 200 || data.Solution.Status >= 300)
-			throw new HttpRequestException($"FlareSolverr returned upstream HTTP {data.Solution.Status} for {url}.");
+			throw new HttpRequestException($"FlareSolverr returned upstream HTTP {data.Solution.Status} for {url}.",
+				statusCode: (HttpStatusCode)data.Solution.Status, inner: null);
 
 		_cookies = data.Solution.Cookies;
 		_userAgent = data.Solution.UserAgent;

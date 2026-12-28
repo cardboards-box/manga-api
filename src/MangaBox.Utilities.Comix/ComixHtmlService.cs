@@ -4,6 +4,16 @@ using Flare;
 using Flare.Models;
 using MangaBox.Services.Imaging;
 
+/// <summary>Controls which Comix resources may use the server's own connection.</summary>
+public class ComixOptions
+{
+	/// <summary>Use the solver's own connection for Comix HTML.</summary>
+	public bool DirectHtml { get; set; } = true;
+
+	/// <summary>Fetch first-party covers directly. Chapter images use the proxy pool.</summary>
+	public bool DirectCovers { get; set; } = true;
+}
+
 /// <summary>
 /// A service for getting HTML documents from Comix
 /// </summary>
@@ -19,11 +29,12 @@ public interface IComixHtmlService : IAsyncDisposable, IDisposable
 }
 
 internal class ComixHtmlService(
-    IApiService _api,
-    IComixWAFService _waf,
-    IFlareSolverService _flare,
-    IProxiedHttpService _proxies,
-    ILogger<ComixHtmlService> _logger) : IComixHtmlService
+	IApiService _api,
+	IComixWAFService _waf,
+	IFlareSolverService _flare,
+	IProxiedHttpService _proxies,
+	ILogger<ComixHtmlService> _logger,
+	ComixOptions _comix) : IComixHtmlService
 {
     private const int WAF_RETRY_MAX = 3;
     private const int WAF_RETRY_MIN_WAIT = 10;
@@ -31,6 +42,8 @@ internal class ComixHtmlService(
 	private const int HTML_REQUEST_MAX = 4;
 	private const int HTML_RETRY_BASE_SECONDS = 2;
     private const string DEBUG_DIR = "comix-html";
+	private static readonly TimeSpan _directSpacing = TimeSpan.FromSeconds(10);
+	private static readonly TimeSpan _rateLimitPause = TimeSpan.FromMinutes(1);
 
 #if DEBUG
     public static bool DEBUG { get; set; } = true;
@@ -44,6 +57,7 @@ internal class ComixHtmlService(
         AllowTrailingCommas = true,
     };
 
+	private DateTimeOffset _nextRequest;
     private ComixWAFVerify? _wafResult;
     private SolverSolution? _flareResult;
     private FlareSolverInstance? _instance;
@@ -90,13 +104,7 @@ internal class ComixHtmlService(
             if (_instance is not null)
                 return _instance;
 
-            var (endpoint, lease) = await _proxies.Aquire(token);
-            using (lease)
-            {
-                _logger.LogInformation("Creating Comix FlareSolverr session through proxy {ProxyUrl}", endpoint.Url);
-                _session = await _flare.CreateSession(endpoint.CreateSolverProxy(), token);
-            }
-            _proxyEndpoint = endpoint;
+			_session = await CreateSession(token);
 
             _instance = new FlareSolverInstance(_session, _logger)
             {
@@ -114,6 +122,24 @@ internal class ComixHtmlService(
             _instanceLock.Release();
         }
     }
+
+	private async Task<SolverSession> CreateSession(CancellationToken token)
+	{
+		if (_comix.DirectHtml)
+		{
+			_logger.LogInformation("Creating a direct, rate-limited Comix FlareSolverr session");
+			return await _flare.CreateSession(null, token);
+		}
+
+		var (endpoint, lease) = await _proxies.Aquire(token);
+		using (lease)
+		{
+			_logger.LogInformation("Creating Comix FlareSolverr session through proxy {ProxyUrl}", endpoint.Url);
+			var session = await _flare.CreateSession(endpoint.CreateSolverProxy(), token);
+			_proxyEndpoint = endpoint;
+			return session;
+		}
+	}
 
     public async Task<bool> GetWaf(string url, CancellationToken token, bool forceRefresh = false)
     {
@@ -265,16 +291,46 @@ internal class ComixHtmlService(
 
 	public async Task<FlareHtmlDocument> GetHtml(string url, CancellationToken token)
 	{
-		// Browser cookies and WAF passes belong to one proxy-bound session. Keep
-		// requests serialized while a failed session is discarded and replaced.
+		// Serialize access to the session, its cookies and the direct request timer.
 		await _requestLock.WaitAsync(token);
 		try
 		{
+			if (_comix.DirectHtml)
+				return await GetDirectHtml(url, token);
+
 			return await GetHtmlWithRecovery(url, token);
 		}
 		finally
 		{
 			_requestLock.Release();
+		}
+	}
+
+	private async Task<FlareHtmlDocument> GetDirectHtml(string url, CancellationToken token)
+	{
+		if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ComixSite.IsReader(uri) ||
+			uri.IdnHost != ComixSite.DOMAIN || !uri.AbsolutePath.StartsWith("/title/", StringComparison.Ordinal))
+			throw new ArgumentException("Direct Comix requests require a Comix title or chapter URL.", nameof(url));
+
+		var delay = _nextRequest - DateTimeOffset.UtcNow;
+		if (delay > TimeSpan.Zero)
+			await Task.Delay(delay, token);
+
+		var spacing = _directSpacing;
+		try
+		{
+			return await GetHtmlCore(url, token);
+		}
+		catch (HttpRequestException ex)
+		{
+			if (ex.StatusCode == HttpStatusCode.TooManyRequests)
+				spacing = _rateLimitPause;
+			await ResetSession();
+			throw;
+		}
+		finally
+		{
+			_nextRequest = DateTimeOffset.UtcNow + spacing;
 		}
 	}
 
@@ -290,7 +346,7 @@ internal class ComixHtmlService(
 			{
 				var proxyUrl = _proxyEndpoint?.Url;
 				await ResetSession();
-				if (attempt == HTML_REQUEST_MAX)
+				if (attempt == HTML_REQUEST_MAX || ex.StatusCode == HttpStatusCode.TooManyRequests)
 					throw;
 
 				var delay = TimeSpan.FromSeconds(HTML_RETRY_BASE_SECONDS * Math.Pow(2, attempt - 1));

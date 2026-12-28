@@ -9,13 +9,19 @@ public static class DiExtensions
     /// Adds the comix services to the service collection
     /// </summary>
     /// <param name="services">The service collection</param>
-    /// <returns>The service collection for fluent method chaining</returns>
-    public static IServiceCollection AddComix(this IServiceCollection services)
-    {
-        return services
-            .AddTransient<IComixWAFService, ComixWAFService>()
-            .AddTransient<IComixHtmlService, ComixHtmlService>();
-    }
+	/// <param name="config">Application configuration. Comix HTML uses the proxy pool by default.</param>
+	/// <returns>The service collection for fluent method chaining</returns>
+	public static IServiceCollection AddComix(this IServiceCollection services, IConfiguration? config = null)
+	{
+		var options = config?.GetSection("Comix").Get<ComixOptions>() ?? new();
+		services.AddSingleton(options)
+			.AddTransient<IComixWAFService, ComixWAFService>();
+
+		// All direct callers share one browser and one pacing window for the server's IP.
+		return options.DirectHtml
+			? services.AddSingleton<IComixHtmlService, ComixHtmlService>()
+			: services.AddTransient<IComixHtmlService, ComixHtmlService>();
+	}
 
     /// <summary>
     /// The headers for Comix requests

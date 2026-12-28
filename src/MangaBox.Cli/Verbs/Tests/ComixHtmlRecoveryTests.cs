@@ -24,6 +24,7 @@ internal static class ComixHtmlRecoveryTests
 		{
 			await CheckDiagnostics(token);
 			await CheckInstanceRetries(token);
+			await CheckDirectHtml(token);
 			foreach (var message in new[] { CONNECTION_RESET, "Session not found after solver restart" })
 				await CheckRecovery(message, token);
 			await CheckRestartAndReuse(token);
@@ -132,7 +133,34 @@ internal static class ComixHtmlRecoveryTests
 		}
 	}
 
-	private static Rig Create(Func<SolverRequest, int, HttpResponseMessage> response)
+	private static async Task CheckDirectHtml(CancellationToken token)
+	{
+		const string URL = ComixSite.ORIGIN + "/title/ggdx";
+		var rig = Create((_, _) => Json(new SolverResponse
+		{
+			Status = "ok",
+			Solution = new() { Status = 429, Url = URL }
+		}), directHtml: true);
+		await using var html = rig.Html;
+		var error = await ExpectFailure(() => html.GetHtml(URL, token));
+		Require(error.StatusCode == HttpStatusCode.TooManyRequests && rig.Transport.Requests.Count == 1 &&
+			rig.Transport.CreatedProxies.SequenceEqual([""]) && rig.Transport.Destroyed.Count == 1,
+			"Direct HTML must use a session without a proxy and stop immediately on upstream rate limiting.");
+
+		using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+		cancelled.CancelAfter(TimeSpan.FromMilliseconds(100));
+		try
+		{
+			await html.GetHtml(URL, cancelled.Token);
+			throw new InvalidOperationException("Direct pacing was skipped.");
+		}
+		catch (OperationCanceledException) when (cancelled.IsCancellationRequested)
+		{
+			Require(rig.Transport.CreatedProxies.Count == 1, "A cancelled wait must not open another session.");
+		}
+	}
+
+	private static Rig Create(Func<SolverRequest, int, HttpResponseMessage> response, bool directHtml = false)
 	{
 		var transport = new Transport(response);
 		var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -147,7 +175,7 @@ internal static class ComixHtmlRecoveryTests
 		var solver = new FlareSolverService(new FlareSolverApiService(api, config), NullLogger<FlareSolverService>.Instance);
 		var proxies = new ProxiedHttpService(Forbidden<IHttpService>(), config, NullLogger<ProxiedHttpService>.Instance);
 		var html = new ComixHtmlService(api, Forbidden<IComixWAFService>(), solver, proxies,
-			NullLogger<ComixHtmlService>.Instance);
+			NullLogger<ComixHtmlService>.Instance, new ComixOptions { DirectHtml = directHtml });
 		return new(transport, solver, html);
 	}
 

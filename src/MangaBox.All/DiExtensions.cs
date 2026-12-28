@@ -39,7 +39,7 @@ public static class DiExtensions
 			.AddOAuthServices(config)
 			.AddMatch()
 			.AddMangaDex()
-            .AddComix()
+			.AddComix(config)
             .AddJson()
 			.ConfigureHttpClientDefaults(c =>
 			{

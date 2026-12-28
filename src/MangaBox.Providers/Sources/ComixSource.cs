@@ -14,8 +14,9 @@ public interface IComixSource : IMangaUrlSource
 }
 
 internal class ComixSource(
-    IComixHtmlService _api,
-	ILogger<ComixSource> _logger) : BaseMangaSource<ComixSource>, IComixSource
+	IComixHtmlService _api,
+	ILogger<ComixSource> _logger,
+	ComixCoverService? _covers = null) : BaseMangaSource<ComixSource>, IComixSource
 {
 	private const string COMIX_REMOVE_ORIGIN_HEADER = "comix-remove-origin";
 	private const string COMIX_FALLBACK_HEADER = "comix-fallback";
@@ -57,9 +58,12 @@ internal class ComixSource(
 		CancellationToken token)
 	{
 		url = ComixSite.CanonicalUrl(url);
+		var requestHeaders = PrepareComixHeaders(headers, url);
+		if (_covers is not null && _covers.CanDownload(url, headers))
+			return await _covers.Download(url, requestHeaders, token);
+
 		var fallbackEnabled = headers?.ContainsKey(COMIX_FALLBACK_HEADER) == true;
 		var affinity = ImageProxyAffinity(headers, url);
-		var requestHeaders = PrepareComixHeaders(headers, url);
 		var requestUrl = url;
 		var alternatives = new Queue<string>();
 		var refreshed = false;
@@ -277,8 +281,10 @@ internal class ComixSource(
 
 		var manga = ParseManga(doc, id, baseUrl);
 		var pagination = ParseChapterPagination(doc);
+		if (pagination is null || manga.Chapters.Count == 0)
+			CheckVerification(doc);
 
-		if (manga is null || pagination is null)
+		if (pagination is null)
 		{
 			_logger.LogWarning("Failed to parse manga page for id: {MangaId}", id);
 			return null;
@@ -342,6 +348,7 @@ internal class ComixSource(
 				if (chapters.Count > 0)
 					return chapters;
 
+				CheckVerification(document);
 				_logger.LogWarning(
 					"Comix chapter page {Page} for manga {MangaId} contained no chapters (attempt {Attempt}/{MaxAttempts})",
 					page,
@@ -353,7 +360,8 @@ internal class ComixSource(
 			{
 				throw;
 			}
-			catch (Exception ex)
+			catch (Exception ex) when (ex is not InvalidDataException &&
+				ex is not HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests })
 			{
 				_logger.LogWarning(
 					ex,
@@ -369,6 +377,14 @@ internal class ComixSource(
 		}
 
 		return null;
+	}
+
+	private static void CheckVerification(HtmlDocument document)
+	{
+		var prompt = document.DocumentNode.SelectSingleNode(
+			"//body//*[normalize-space(text())=\"Verify you're human\"]");
+		if (prompt is not null)
+			throw new InvalidDataException("Comix requires human verification before it will load the chapter list.");
 	}
 
 	public override (bool matches, string? part) MatchesProvider(string url)

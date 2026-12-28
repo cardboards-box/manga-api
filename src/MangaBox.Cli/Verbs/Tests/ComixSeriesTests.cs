@@ -35,7 +35,24 @@ internal static class ComixSeriesTests
 		await CheckReleases("manhwa", true, token);
 		await CheckReleases("manhua", true, token);
 		await CheckReleases("manga", false, token);
+		await CheckVerificationPrompt(token);
 		await CheckPages(token);
+	}
+
+	private static async Task CheckVerificationPrompt(CancellationToken token)
+	{
+		const string PROMPT = "<body><h2>Verify you're human</h2><p>Please complete the check below</p></body>";
+		using var html = new HtmlStub(url => url.Contains("?page=") ? PROMPT : SeriesPage(url, "manga"));
+		var source = new ComixSource(html, NullLogger<ComixSource>.Instance);
+		try
+		{
+			await source.Manga("fixture", token);
+			throw new InvalidOperationException("A blocked chapter list must report the verification prompt.");
+		}
+		catch (InvalidDataException ex) when (ex.Message.Contains("human verification"))
+		{
+			Require(html.RequestCount == 2, "A verification prompt must stop pagination immediately.");
+		}
 	}
 
 	private static async Task CheckReleases(string type, bool longStrip, CancellationToken token)
