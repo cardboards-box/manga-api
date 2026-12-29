@@ -12,6 +12,7 @@ public class MangaController(
 	IBulkImportService _bulk,
 	IRelatingService _relating,
 	IMangaLoaderService _loader,
+	MangaRefreshQueue _refreshes,
 	ILogger<MangaController> logger) : BaseController(logger)
 {
 	/// <summary>
@@ -146,14 +147,20 @@ public class MangaController(
 	});
 
 	/// <summary>
-	/// Refreshes a manga by it's ID from it's source
+	/// Refreshes a manga from its source. Follow temporary redirects for long-running refreshes.
 	/// </summary>
 	/// <param name="id">The ID of the manga</param>
+	/// <param name="refreshId">Continuation ID supplied by a previous redirect.</param>
 	/// <param name="token">The cancellation token for the request</param>
 	/// <returns>The manga or the error</returns>
 	[HttpGet, Route("manga/{id}/refresh")]
+	[ProducesResponseType(StatusCodes.Status307TemporaryRedirect)]
+	[ProducesError(503)]
 	[ProducesBox<MangaBoxType<MbManga>>, ProducesError(400), ProducesError(404), ProducesError(401)]
-	public Task<IActionResult> Refresh([FromRoute] string id, CancellationToken token) => Box(async () =>
+	public Task<IActionResult> Refresh(
+		[FromRoute] string id,
+		[FromQuery] Guid? refreshId,
+		CancellationToken token) => Box(async () =>
 	{
 		var pid = this.GetProfileId();
 		if (!pid.HasValue) return Boxed.Unauthorized("User is not authenticated.");
@@ -161,7 +168,12 @@ public class MangaController(
 		if (!Guid.TryParse(id, out var mid))
 			return Boxed.Bad("Manga ID is not a valid GUID.");
 
-		return await _loader.Refresh(this.GetProfileId(), mid, token);
+		Response.Headers.CacheControl = "no-store";
+		var (result, continuation) = await _refreshes.Wait(pid.Value, mid, refreshId, token);
+		if (result is not null) return result;
+
+		Response.Headers.Location = $"?refreshId={continuation}";
+		return new Boxed(StatusCodes.Status307TemporaryRedirect);
 	});
 
 	/// <summary>

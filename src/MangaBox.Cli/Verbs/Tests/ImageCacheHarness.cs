@@ -145,9 +145,13 @@ internal static class ImageCacheHarness
         // Exercise actual page downloads/compression with metadata updates kept in
         // memory. Unexpected database operations still fail immediately.
         var metadataUpdates = 0;
-        var imageDb = Controlled<IMbImageDbService>((method, _) =>
+		var stored = new Dictionary<Guid, MbImage>();
+		var imageDb = Controlled<IMbImageDbService>((method, args) =>
         {
+			if (method.Name == "Fetch" && args?[0] is Guid id)
+				return Task.FromResult(stored.GetValueOrDefault(id));
             if (method.Name != "Update") throw new InvalidOperationException("Unexpected image database operation.");
+			if (args?[0] is MbImage updated) stored[updated.Id] = updated;
             metadataUpdates++;
             return Task.FromResult(1);
         });
@@ -178,8 +182,7 @@ internal static class ImageCacheHarness
             Require(File.Exists(cache.GetCachePath(page, out _, compressed)) &&
                 cache.GetImageCachePaths(page).Skip(2).All(path => !File.Exists(path)),
                 "A new raw/compressed page was written outside the primary.");
-            using var cachedPage = await downloading.Get(new MbSource(), new MbManga(), page, null, token);
-            Require(cachedPage.Error is null && cachedPage.FromCache, "The downloaded page was not cached.");
+			await CheckConcurrentReaders(downloading, page, cache.GetCachePath(page, out _, compressed), transport, token);
         }
 
         // Missing providers are deployment failures, not broken image content.
@@ -243,6 +246,40 @@ internal static class ImageCacheHarness
         logger.LogInformation("Image cache harness passed: primary/fallback order, raw/gzip, covers, source recovery, relocation, external metadata, ZIPs, concurrent misses and invalidation; no database or network access");
     }
 
+	private static async Task CheckConcurrentReaders(
+		ImageService images,
+		MbImage page,
+		string path,
+		Transport transport,
+		CancellationToken token)
+	{
+		var requests = transport.Requests;
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+		timeout.CancelAfter(TimeSpan.FromSeconds(5));
+		var stale = new MbImage { Id = page.Id, MangaId = page.MangaId, ChapterId = page.ChapterId, Url = page.Url };
+		Task<ImageResult> pending;
+		using (var first = await images.Get(new MbSource(), new MbManga(), page, null, timeout.Token))
+		{
+			Require(first.Error is null && first.FromCache, "The downloaded page was not cached.");
+			pending = images.Get(new MbSource(), new MbManga(), stale, null, timeout.Token);
+		}
+		using (var second = await pending)
+		{
+			Require(second.FromCache && second.Stream is not null && second.MimeType == page.MimeType &&
+				transport.Requests == requests, "A stale concurrent reader downloaded an open cache file again.");
+			using var bitmap = SkiaSharp.SKBitmap.Decode(second.Stream);
+			Require(bitmap?.Width == 2 && bitmap.Height == 3, "The concurrent reader saw an incomplete image.");
+		}
+
+		using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+		using (var blocked = await images.Get(new MbSource(), new MbManga(), page, null, timeout.Token))
+			Require(blocked.Error is not null && page.FailedCount == 0 && page.LastFailedAt is null,
+				"A local file lock counted against the source image.");
+
+		using var recovered = await images.Get(new MbSource(), new MbManga(), page, null, timeout.Token);
+		Require(recovered.FromCache && recovered.Stream is not null, "Opening a locked file leaked the reader lock.");
+	}
+
 	private static async Task CheckCoverChallenge(
 		ImageService images,
 		IHttpService http,
@@ -251,14 +288,14 @@ internal static class ImageCacheHarness
 		CancellationToken token)
 	{
 		const string COVER = ComixSite.ORIGIN + "/images/covers/15/8b/test.jpg";
-		using var defaults = new ComixCoverService(http, new());
+		using var proxied = new ComixCoverService(http, new() { DirectCovers = false });
 		using var direct = new ComixCoverService(http, new() { DirectCovers = true });
-		Require(!defaults.CanDownload(COVER, null) && direct.CanDownload(COVER, null) &&
+		Require(!proxied.CanDownload(COVER, null) && direct.CanDownload(COVER, null) &&
 			!direct.CanDownload(COVER, new() { [IDownloadService.CHAPTER_URL_HEADER] = "reader" }) &&
 			!direct.CanDownload(COVER, new() { [IDownloadService.CHAPTER_URL_HEADER] = string.Empty }) &&
 			!direct.CanDownload(ComixSite.ORIGIN + "/hi/page", null) &&
 			!direct.CanDownload("https://cache.test/images/covers/test.jpg", null),
-			"Direct covers must require opt-in, the reader host and a cover path without chapter metadata.");
+			"Direct covers must be enabled and use a reader cover path without chapter metadata.");
 
 		var image = new MbImage
 		{
@@ -276,6 +313,15 @@ internal static class ImageCacheHarness
 		var requests = transport.Requests;
 		using var second = await images.Get(new MbSource(), new MbManga(), image, null, token);
 		Require(second.Stream is null && transport.Requests == requests, "A blocked cover must respect cooldown.");
+
+		var page = new MbImage
+		{
+			Id = Guid.NewGuid(), MangaId = Guid.NewGuid(), ChapterId = Guid.NewGuid(),
+			Url = "https://cache.test/timeout", FailedCount = 4
+		};
+		using var timedOut = await images.Get(new MbSource(), new MbManga(), page, null, token);
+		Require(timedOut.Error == "Image download timed out" && page.FailedCount == 4 && page.LastFailedAt.HasValue,
+			"A timeout must delay retries without increasing the deletion counter.");
 	}
 
     /// <summary>Reads through the production image service; forbidden dependencies enforce a cache hit.</summary>
@@ -371,6 +417,8 @@ internal static class ImageCacheHarness
             {
                 token.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref owner.Requests);
+				if (request.RequestUri?.AbsolutePath == "/timeout")
+					throw new TaskCanceledException("Request timed out", new TimeoutException());
 				if (request.RequestUri?.AbsolutePath == "/challenge")
 				{
 					var blocked = new HttpResponseMessage(HttpStatusCode.Forbidden)

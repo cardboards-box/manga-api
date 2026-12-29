@@ -25,7 +25,7 @@ public interface IProxiedHttpService : IDownloadService
 
 	/// <summary>
 	/// Downloads through the rotating pool, excluding endpoints temporarily blocked for this workload.
-	/// HTTP 403, 429, and 503 responses cool down only this workload; connection failures affect all rotation.
+	/// Timeouts and HTTP 403, 429, and 503 responses pause this workload. Connection failures affect all rotation.
 	/// </summary>
 	/// <param name="workload">The origin or provider workload sharing blocked-endpoint health.</param>
 	/// <param name="url">The resource URL.</param>
@@ -66,6 +66,7 @@ internal class ProxiedHttpService(
 	// Normal rotation shares connection health across hosts. Unlike an origin
 	// HTTP error, a reset SOCKS tunnel means this endpoint cannot carry requests.
 	private const string ROTATING_CONNECTION_WORKLOAD = "rotating-proxy-connection";
+	private static readonly TimeSpan _rotatingImageTimeout = TimeSpan.FromSeconds(30);
 
 	private ProxyEndpoint[]? _endpoints;
 	private readonly SemaphoreSlim _endpointLock = new(1, 1);
@@ -178,6 +179,13 @@ internal class ProxiedHttpService(
 		}
 	}
 
+	private static HttpClient CreateDownloadClient(ProxyEndpoint endpoint, bool rotatingWorkload)
+	{
+		var client = endpoint.CreateClient();
+		if (rotatingWorkload) client.Timeout = _rotatingImageTimeout;
+		return client;
+	}
+
 	private async Task<DownloadResult> Download(
 		ProxyEndpoint endpoint,
 		RateLimitLease lease,
@@ -191,10 +199,20 @@ internal class ProxiedHttpService(
 		try
 		{
 			_logger.LogDebug("Downloading {Url} through proxy {ProxyUrl}", url, endpoint.Url);
+			var rotatingWorkload = releaseLeaseWithResult ? null : workload;
 			var result = await _http.Download(url, WithoutInternalHeaders(headers), request =>
 			{
-				request.ClientFactory(_ => endpoint.CreateClient());
+				request.ClientFactory(_ => CreateDownloadClient(endpoint, rotatingWorkload is not null));
 			}, token);
+
+			if (rotatingWorkload is not null && result.TimedOut && !token.IsCancellationRequested)
+			{
+				var cooldown = FailureCooldown(null);
+				endpoint.Cooldown(rotatingWorkload, cooldown);
+				_logger.LogWarning(
+					"Proxy {ProxyUrl} timed out downloading an image. Pausing {Workload} for {CooldownSeconds:F1} seconds",
+					endpoint.Url, rotatingWorkload, cooldown.TotalSeconds);
+			}
 
 			if (!releaseLeaseWithResult && !token.IsCancellationRequested &&
 				result.RequestError is HttpRequestError.ProxyTunnelError or HttpRequestError.ConnectionError)

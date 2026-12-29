@@ -1,10 +1,11 @@
 using MangaBox.All;
 
-var builder = WebApplication.CreateBuilder(args);
+// Disable reload before the host registers recursive file watches under the mounted image caches.
+var builder = WebApplication.CreateBuilder(["--hostBuilder:reloadConfigOnChange=false", .. args]);
 
 #if DEBUG
 var appFile = Path.Combine(AppContext.BaseDirectory, "appsettings.json");
-builder.Configuration.AddJsonFile(appFile, false, true);
+builder.Configuration.AddJsonFile(appFile, optional: false, reloadOnChange: false);
 #endif
 
 builder.Configuration.AddUserSecrets<Program>();
@@ -28,6 +29,8 @@ builder.Services.AddScheduledTasks();
 
 await builder.Services.AddMangaBox(builder.Configuration);
 
+builder.Services.AddSingleton<MangaRefreshQueue>();
+builder.Services.AddHostedService(services => services.GetRequiredService<MangaRefreshQueue>());
 builder.Services.AddHostedService<LogLoaderBackgroundService>();
 builder.Services.AddHostedService<NewMangaBackgroundService>();
 

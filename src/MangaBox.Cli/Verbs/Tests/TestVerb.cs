@@ -158,6 +158,11 @@ internal class TestVerb(
 	/// <summary>Exercises cache root precedence, relocation, writes, ZIPs and invalidation in an isolated directory.</summary>
 	public Task TestImageCacheRoots(CancellationToken token) => ImageCacheHarness.Run(_logger, token);
 
+	/// <summary>Checks progress and MangaDex cleanup using isolated PostgreSQL tables.</summary>
+	/// <param name="token">Cancels the regression checks.</param>
+	/// <returns>A task that completes after the checks roll back.</returns>
+	public Task TestChapterProgress(CancellationToken token) => ChapterProgressTests.Run(_sql, _logger, token);
+
 	/// <summary>Checks response disposal and bounded log memory without external services.</summary>
 	public Task TestMemoryRetention(CancellationToken token) => MemoryRetentionHarness.Run(_logger, token);
 

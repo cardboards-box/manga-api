@@ -251,6 +251,64 @@ internal class ImageService(
 		return false;
 	}
 
+	private async Task<MbImage> RefreshCacheMetadata(MbImage image)
+	{
+		// Another request may have filled this entry while we waited for the cache lock.
+		if (!string.IsNullOrEmpty(image.FileName) && !string.IsNullOrEmpty(image.MimeType))
+			return image;
+		if (!_cache.GetImageCachePaths(image).Any(File.Exists)) return image;
+
+		var current = await _db.Image.Fetch(image.Id);
+		return current is { DeletedAt: null } && current.Url == image.Url ? current : image;
+	}
+
+	private static async Task WriteCompressed(string path, string temporary, CancellationToken token)
+	{
+		await using var input = File.OpenRead(path);
+		await using var output = File.Create(temporary);
+		await using var gzip = new GZipStream(output, CompressionLevel.SmallestSize);
+		await input.CopyToAsync(gzip, token);
+	}
+
+	private async Task Compress(string path, string zipPath, CancellationToken token)
+	{
+		// Publish only a complete gzip file, leaving the raw cache usable on cancellation.
+		var temporary = $"{zipPath}.{Guid.NewGuid():N}.tmp";
+		try
+		{
+			await WriteCompressed(path, temporary, token);
+			File.Move(temporary, zipPath, true);
+			TryDelete(path);
+		}
+		finally
+		{
+			TryDelete(temporary);
+		}
+	}
+
+	private static async Task<ImageResult> OpenCached(
+		MbImage image,
+		string path,
+		bool compressed,
+		bool fromCache,
+		int? overrideOrdinal,
+		CancellationToken token)
+	{
+		var readLock = await _readLocks.LockAsync(path, token);
+		try
+		{
+			// A replacement can be published while this response reads the previous file.
+			Stream stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+			if (compressed) stream = new GZipStream(stream, CompressionMode.Decompress);
+			return new(null, image, stream, fromCache, overrideOrdinal, [readLock]);
+		}
+		catch
+		{
+			readLock.Dispose();
+			throw;
+		}
+	}
+
 	/// <summary>
 	/// Handles the post processing for the image if the source provider supports it
 	/// </summary>
@@ -338,25 +396,10 @@ internal class ImageService(
 			// misses cannot redownload or overwrite a file that was just cached.
 			var primaryPath = _cache.GetCachePath(image, out _, false);
 			using var cacheLock = await _cacheLocks.LockAsync(primaryPath, token);
+			image = await RefreshCacheMetadata(image);
 			var exists = ImageExists(image, out var path, out var zipPath, out var zipped, out var hash);
-			IDisposable readLock;
-
-			//If it exists and isn't zipped, return it as is
-			if (exists && !zipped)
-			{
-				readLock = await _readLocks.LockAsync(path, token);
-				return new(null, image, File.OpenRead(path), true, overrideOrdinal, [readLock]);
-			}
-
-			//If it exists and is zipped, decompress and return it
-			if (exists && zipped)
-			{
-				readLock = await _readLocks.LockAsync(zipPath, token);
-				var eio = File.OpenRead(zipPath);
-				return new(null, image, 
-					new GZipStream(eio, CompressionMode.Decompress), 
-					true, overrideOrdinal, [eio, readLock]);
-			}
+			if (exists)
+				return await OpenCached(image, zipped ? zipPath : path, zipped, true, overrideOrdinal, token);
 
 			// Provider availability is an application/deployment condition, not
 			// evidence of a broken image. Do not poison image cooldowns or delete
@@ -425,9 +468,9 @@ internal class ImageService(
 			}
 			//Download the image from the source
 			using var download = await loader.Service.DownloadImage(downloader, image.Url, headers, token);
-			if (download.IsChallenge)
+			if (download.IsChallenge || download.TimedOut)
 			{
-				// A verification page should delay indexing without counting against the image deletion threshold.
+				// Timeouts and verification pages warrant a cooldown without counting toward deletion.
 				image.LastFailedAt = DateTime.UtcNow;
 				image.FailedReason = download.Error;
 				await _db.Image.Update(image);
@@ -466,36 +509,20 @@ internal class ImageService(
 			//Update the image's metadata in the database
 			ClearFailures(image);
 			await _db.Image.Update(image);
-			//If compression isn't enabled, return the image as is
-			if (!UseCompression)
-			{
-				readLock = await _readLocks.LockAsync(path, token);
-				return new(null, image, File.OpenRead(path), false, overrideOrdinal, [readLock]);
-			}
-
-			//Compress the image for caching
-			using var zipOut = File.Create(zipPath);
-			using var gzip = new GZipStream(zipOut, CompressionLevel.SmallestSize);
-			using var io = File.OpenRead(path);
-			await io.CopyToAsync(gzip, token);
-			await gzip.FlushAsync(token);
-			gzip.Close();
-			await io.DisposeAsync();
-			await zipOut.DisposeAsync();
-			//Delete the original image
-			TryDelete(path);
-
-			//Return the decompressed image
-			readLock = await _readLocks.LockAsync(zipPath, token);
-			var outStream = File.OpenRead(zipPath);
-			return new(null, image, 
-				new GZipStream(outStream, CompressionMode.Decompress), 
-				false, overrideOrdinal, [outStream, readLock]);
+			var compress = UseCompression;
+			if (compress) await Compress(path, zipPath, token);
+			return await OpenCached(image, compress ? zipPath : path, compress, false, overrideOrdinal, token);
 		}
 		catch (OperationCanceledException)
 		{
 			//Skip error handling if the operation was cancelled
 			return new("Request cancelled", image);
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			// Local I/O failures must never increment the source image's deletion counter.
+			_logger.LogError(ex, "Image I/O failed for {ImageId}", image.Id);
+			return new("Image I/O failed. Please retry.", image, OverrideOrdinal: overrideOrdinal);
 		}
 		catch (Exception ex)
 		{

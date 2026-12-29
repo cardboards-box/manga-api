@@ -9,7 +9,7 @@ public static class DiExtensions
     /// Adds the comix services to the service collection
     /// </summary>
     /// <param name="services">The service collection</param>
-	/// <param name="config">Application configuration. Comix HTML uses the proxy pool by default.</param>
+	/// <param name="config">Application configuration with independent Comix HTML and cover routing settings.</param>
 	/// <returns>The service collection for fluent method chaining</returns>
 	public static IServiceCollection AddComix(this IServiceCollection services, IConfiguration? config = null)
 	{

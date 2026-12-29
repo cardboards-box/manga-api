@@ -18,11 +18,17 @@ public class RISBackgroundService(
 		{
 			try
 			{
-				var response = await _index.Index(image.Id, image.Force ?? false, stoppingToken);
-				if (response is not null && response.Success) return;
+				var force = image.Force ?? false;
+				var response = await _index.Index(image.Id, force, stoppingToken);
+				if (response.Success) return;
+				if (!force && response.Code == StatusCodes.Status409Conflict) return;
 
-				var errors = string.Join("; ", response?.Errors ?? [])?.ForceNull() ?? "Unknown error";
+				var errors = string.Join("; ", response.Errors ?? []).ForceNull() ?? "Unknown error";
 				_logger.LogWarning("[RIS Indexing] Failed to index image {Id} in RIS: {Error}", image.Id, errors);
+			}
+			catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+			{
+				throw;
 			}
 			catch (Exception ex)
 			{

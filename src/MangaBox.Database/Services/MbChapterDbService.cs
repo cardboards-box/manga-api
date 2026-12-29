@@ -77,10 +77,8 @@ public interface IMbChapterDbService
     /// <returns>The chapters with 0 pages</returns>
     Task<(MbChapter chap, MbSource source)[]> GetZeroPageChapters();
 
-    /// <summary>
-    /// Delete all of the chapters where the pages have a 404 error on MD
-    /// </summary>
-    Task Delete404Chapters();
+	/// <summary>Removes failed MangaDex chapters that still have no pages and refreshes affected titles.</summary>
+	Task Delete404Chapters();
 }
 
 internal class MbChapterDbService(
@@ -148,13 +146,16 @@ ORDER BY ordinal;";
         return Get(QUERY, new { mangaId, after });
 	}
 
-    public override Task<int> Delete(Guid id)
-    {
-        const string QUERY = @"
-UPDATE mb_chapters SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id;
-UPDATE mb_images SET deleted_at = CURRENT_TIMESTAMP WHERE chapter_id = :id;";
-        return Execute(QUERY, new { id });
-    }
+	/// <inheritdoc />
+	public override Task<int> Delete(Guid id)
+	{
+		const string QUERY = """
+			UPDATE mb_chapters SET deleted_at = CURRENT_TIMESTAMP
+			WHERE id = :id AND deleted_at IS NULL
+			RETURNING manga_id;
+			""";
+		return DeleteChapters(QUERY, id);
+	}
 
 	public async Task<(MbChapter chap, MbSource source)[]> GetZeroPageChapters()
 	{
@@ -203,9 +204,39 @@ WHERE
         return [..chapers.Select(c => (c, sources[map[c.Id]]))];
 	}
 
+	/// <inheritdoc />
 	public async Task Delete404Chapters()
 	{
-        var query = await _cache.Required("delete_chapters_with_404s");
-        await Execute(query);
+		var query = await _cache.Required("delete_chapters_with_404s");
+		await DeleteChapters(query, null);
+	}
+
+	private async Task<int> DeleteChapters(string query, Guid? id)
+	{
+		using var connection = await _sql.CreateConnection();
+		using var transaction = connection.BeginTransaction();
+		var affected = (await connection.QueryAsync<Guid>(query, new { id }, transaction)).ToArray();
+		var count = affected.Length;
+		if (id.HasValue)
+		{
+			const string IMAGES = """
+				UPDATE mb_images SET deleted_at = CURRENT_TIMESTAMP
+				WHERE chapter_id = :id AND deleted_at IS NULL;
+				""";
+			count += await connection.ExecuteAsync(IMAGES, new { id }, transaction);
+		}
+
+		// Run these as separate statements so both queries see the chapter deletions.
+		if (affected.Length > 0)
+		{
+			var parameters = new { ids = affected.Distinct().ToArray() };
+			var summary = await _cache.Required("update_manga_ext");
+			var progress = await _cache.Required("update_in_progress");
+			await connection.ExecuteAsync(summary, parameters, transaction);
+			await connection.ExecuteAsync(progress, parameters, transaction);
+		}
+
+		transaction.Commit();
+		return count;
 	}
 }

@@ -154,6 +154,16 @@ internal class HttpService(
 
 			return new(disposables, url, headers, null, response, stream, fileName, mimeType, length);
 		}
+		catch (OperationCanceledException) when (token.IsCancellationRequested)
+		{
+			foreach (var disposable in disposables)
+				disposable.Dispose();
+			throw;
+		}
+		catch (OperationCanceledException ex) when (ex.InnerException is TimeoutException)
+		{
+			return new(disposables, url, headers, "Image download timed out") { TimedOut = true };
+		}
 		catch (Exception ex)
 		{
 			if (ex is HttpRequestException { HttpRequestError: HttpRequestError.ProxyTunnelError or HttpRequestError.ConnectionError })

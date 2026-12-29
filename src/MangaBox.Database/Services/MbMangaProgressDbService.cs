@@ -76,11 +76,10 @@ public interface IMbMangaProgressDbService
 	/// <returns>The updated manga progress</returns>
 	Task<MangaBoxType<MbMangaProgress>?> SetProgress(Guid profileId, Guid mangaId, bool completed);
 
-    /// <summary>
-    /// Updates the is_completed fields where necessary
-    /// </summary>
-    /// <returns>The progresses that were updated</returns>
-    Task<MbMangaProgress[]> UpdateInProgress();
+	/// <summary>Recalculates saved positions after the available chapters change.</summary>
+	/// <param name="ids">Manga IDs to recalculate. Omit to recalculate the entire library.</param>
+	/// <returns>Progress records that changed.</returns>
+	Task<MbMangaProgress[]> UpdateInProgress(params Guid[] ids);
 
 	/// <summary>
 	/// Gets the count of each tag across all manga in a profile's library
@@ -254,11 +253,12 @@ WHERE
         return [..results];
 	}
 
-    public async Task<MbMangaProgress[]> UpdateInProgress()
-    {
-        var query = await _cache.Required("update_in_progress");
-        return await Get(query);
-    }
+	/// <inheritdoc />
+	public async Task<MbMangaProgress[]> UpdateInProgress(params Guid[] ids)
+	{
+		var query = await _cache.Required("update_in_progress");
+		return await Get(query, new { ids });
+	}
 
     public Task<MbTagCount[]> TagGraph(Guid profileId)
     {

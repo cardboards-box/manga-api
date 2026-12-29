@@ -26,6 +26,7 @@ public record class DownloadResult(
 	long? Length = null) : IDisposable
 {
 	internal HttpRequestError? RequestError { get; init; }
+	internal bool TimedOut { get; init; }
 	internal bool IsChallenge { get; init; }
 
 	/// <inheritdoc />

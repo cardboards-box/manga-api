@@ -1,3 +1,5 @@
+using AsyncKeyedLock;
+
 namespace MangaBox.Match;
 
 using RIS;
@@ -38,6 +40,7 @@ internal class RISIndexService(
 	/// The max image size that the reverse image search database allows (minus a buffer)
 	/// </summary>
 	private const int MAX_PIXELS = 178_956_970 - 50;
+	private static readonly AsyncKeyedLocker<Guid> _indexLocks = new();
 
 	/// <summary>
 	/// Generate the metadata for the given image
@@ -81,6 +84,8 @@ internal class RISIndexService(
 	/// <inheritdoc />
 	public async Task<Boxed> Index(Guid id, bool force, CancellationToken token)
 	{
+		// A scheduled scan can enqueue an image while its first job is still running.
+		using var indexLock = await _indexLocks.LockAsync(id, token);
 		var image = await _db.Image.FetchWithRelationships(id);
 		if (image is null) return Boxed.NotFound(nameof(MbImage), "Image not found");
 

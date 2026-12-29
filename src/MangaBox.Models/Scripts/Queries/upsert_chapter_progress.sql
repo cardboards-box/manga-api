@@ -20,34 +20,24 @@ WITH input AS (
 		p.id as profile_id,
 		c.manga_id,
 		false as favorited,
-		(
-			CASE WHEN m.id IS NULL THEN FALSE
-				 WHEN m.last_chapter_ordinal <= c.ordinal THEN TRUE
-				 ELSE FALSE
-			END
-		) as is_completed,
-		(
-			CASE WHEN m.id IS NULL THEN 0
-				 WHEN f.manga_id IS NULL THEN 0
-				 WHEN a.manga_id IS NULL THEN 0
-				 ELSE CAST(a.number as NUMERIC) / f.number * 100
-			END
-		) as progress_percentage,
+		n.position = n.total as is_completed,
+		n.position::numeric * 100 / n.total as progress_percentage,
 		CURRENT_TIMESTAMP as last_read_at,
 		c.ordinal as last_read_ordinal,
 		c.id as last_read_chapter_id,
 		CURRENT_TIMESTAMP as updated_at,
 		CURRENT_TIMESTAMP as created_at
 	FROM input i
-	JOIN mb_chapters c ON c.id = i.chapter_id
-	JOIN mb_profiles p ON p.id = i.profile_id
-	LEFT JOIN mb_manga_ext m ON m.manga_id = c.manga_id
-	LEFT JOIN mb_vw_chapter_numbers f ON
-        f.manga_id = m.manga_id AND
-        f.ordinal = m.last_chapter_ordinal
-    LEFT JOIN mb_vw_chapter_numbers a ON
-        a.manga_id = m.manga_id AND
-        a.ordinal = c.ordinal
+	JOIN mb_chapters c ON c.id = i.chapter_id AND c.deleted_at IS NULL
+	JOIN mb_profiles p ON p.id = i.profile_id AND p.deleted_at IS NULL
+	-- Rank and total must come from the same active ordinals, even during a refresh.
+	CROSS JOIN LATERAL (
+		SELECT
+			COUNT(*) FILTER (WHERE a.ordinal <= c.ordinal) AS position,
+			COUNT(*) AS total
+		FROM mb_vw_chapter_numbers a
+		WHERE a.manga_id = c.manga_id
+	) n
 	ON CONFLICT (profile_id, manga_id) DO UPDATE SET
 		is_completed = EXCLUDED.is_completed,
 		progress_percentage = EXCLUDED.progress_percentage,
@@ -84,6 +74,7 @@ ON CONFLICT (progress_id, chapter_id) DO UPDATE SET
 SELECT DISTINCT p.*
 FROM mb_manga_progress p
 JOIN mb_chapter_progress c ON c.progress_id = p.id
+JOIN mb_chapters ch ON ch.id = c.chapter_id AND ch.deleted_at IS NULL
 WHERE 
 	p.profile_id = @profileId AND 
 	c.chapter_id = @chapterId AND 
@@ -94,6 +85,7 @@ WITH progresses AS (
 	SELECT DISTINCT p.id
 	FROM mb_manga_progress p
 	JOIN mb_chapter_progress c ON c.progress_id = p.id
+	JOIN mb_chapters ch ON ch.id = c.chapter_id AND ch.deleted_at IS NULL
 	WHERE 
 		p.profile_id = @profileId AND 
 		c.chapter_id = @chapterId AND 

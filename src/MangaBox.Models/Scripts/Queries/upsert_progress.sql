@@ -23,12 +23,12 @@ WITH manga_upserts AS (
             END
         ) as progress_percentage,
         (
-            CASE WHEN :completed = TRUE THEN e.last_chapter_ordinal
+            CASE WHEN :completed = TRUE THEN latest.ordinal
                  ELSE NULL 
             END
         ) as last_read_ordinal,
         (
-            CASE WHEN :completed = TRUE THEN e.last_chapter_id
+            CASE WHEN :completed = TRUE THEN latest.id
                  ELSE NULL 
             END
         ) as last_read_chapter_id,
@@ -40,13 +40,19 @@ WITH manga_upserts AS (
         CURRENT_TIMESTAMP as updated_at,
         CURRENT_TIMESTAMP as created_at
     FROM mb_manga m
-    JOIN mb_manga_ext e ON e.manga_id = m.id
+    LEFT JOIN LATERAL (
+        SELECT c.id, c.ordinal
+        FROM mb_chapters c
+        WHERE c.manga_id = m.id AND c.deleted_at IS NULL
+        ORDER BY c.ordinal DESC, c.external_url IS NOT NULL, c.created_at DESC, c.id
+        LIMIT 1
+    ) latest ON TRUE
     JOIN mb_profiles p ON p.id = :profileId
     WHERE 
         m.id = :mangaId AND
         m.deleted_at IS NULL AND
         p.deleted_at IS NULL AND
-        e.deleted_at IS NULL
+        (NOT :completed OR latest.id IS NOT NULL)
     ON CONFLICT (profile_id, manga_id) 
     DO UPDATE SET
         is_completed = EXCLUDED.is_completed,

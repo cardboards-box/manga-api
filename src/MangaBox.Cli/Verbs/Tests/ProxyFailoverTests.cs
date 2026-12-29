@@ -12,6 +12,7 @@ internal static class ProxyFailoverTests
     public static async Task Run(IHttpService http, CancellationToken token)
     {
         await CheckTunnelFailureClassification(http, token);
+		await CheckTimeout(http, token);
         foreach (var error in new[] { HttpRequestError.ProxyTunnelError, HttpRequestError.ConnectionError })
             await CheckFailover(error, token);
         await CheckQueuedRequests(token);
@@ -30,6 +31,39 @@ internal static class ProxyFailoverTests
 		await CheckWorkloadRecovery(token);
 		await CheckWorkloadCancellation(token);
     }
+
+	private static async Task CheckTimeout(IHttpService http, CancellationToken token)
+	{
+		using var handler = new SlowHandler();
+		using var timeout = await http.Download(Url, null, request =>
+			request.ClientFactory(_ => new HttpClient(handler, false) { Timeout = TimeSpan.FromMilliseconds(100) }), token);
+		Require(timeout.TimedOut && timeout.Error is not null && timeout.RequestError is null,
+			"A slow response should be distinct from a broken tunnel.");
+
+		var (service, log) = Create(call => Task.FromResult(call == 1 ? timeout : Success()));
+		using (await service.DownloadRotating("ComixImages", Url, null, token)) { }
+		using (await service.DownloadRotating("ComixImages", Url, null, token)) { }
+		using (await service.DownloadRotating("ComixImages", Url, null, token)) { }
+		using (await service.Download(Url, null, token)) { }
+		using (await service.Download(Url, null, token)) { }
+		Require(log.Downloads.SequenceEqual([FirstProxy, SecondProxy, SecondProxy, SecondProxy, FirstProxy]),
+			"Timeout cooldown must affect only the rotating image workload.");
+
+		using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+		cancelled.CancelAfter(TimeSpan.FromMilliseconds(100));
+		await ExpectCancellation(() => http.Download(Url, null, request =>
+			request.ClientFactory(_ => new HttpClient(handler, false)), cancelled.Token));
+	}
+
+	private sealed class SlowHandler : HttpMessageHandler
+	{
+		/// <inheritdoc />
+		protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+		{
+			await Task.Delay(TimeSpan.FromSeconds(3), token);
+			return new(HttpStatusCode.OK);
+		}
+	}
 
 	/// <summary>Origin blocks skip an endpoint across a provider's CDN hosts without affecting other providers.</summary>
 	private static async Task CheckWorkloadBlocks(CancellationToken token)
