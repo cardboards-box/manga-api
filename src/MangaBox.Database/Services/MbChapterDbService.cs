@@ -37,7 +37,7 @@ public interface IMbChapterDbService
     Task<Guid> Upsert(MbChapter item);
 
     /// <summary>
-    /// Deletes a chapter by it's ID (and all of it's images)
+    /// Deletes a chapter and its images and prevents source refreshes from restoring it.
     /// </summary>
     /// <param name="id">The ID of the chapter</param>
     /// <returns>The number of records deleted</returns>
@@ -147,14 +147,10 @@ ORDER BY ordinal;";
 	}
 
 	/// <inheritdoc />
-	public override Task<int> Delete(Guid id)
+	public override async Task<int> Delete(Guid id)
 	{
-		const string QUERY = """
-			UPDATE mb_chapters SET deleted_at = CURRENT_TIMESTAMP
-			WHERE id = :id AND deleted_at IS NULL
-			RETURNING manga_id;
-			""";
-		return DeleteChapters(QUERY, id);
+		var query = await _cache.Required("delete_chapter");
+		return await DeleteChapters(query, id);
 	}
 
 	public async Task<(MbChapter chap, MbSource source)[]> GetZeroPageChapters()

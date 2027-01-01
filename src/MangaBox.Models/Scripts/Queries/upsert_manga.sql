@@ -165,6 +165,10 @@ WITH input AS (
         updated_at = CURRENT_TIMESTAMP,
         deleted_at = NULL,
         legacy_id = COALESCE(EXCLUDED.legacy_id, mb_chapters.legacy_id)
+    -- Skipped rows also stay out of RETURNING, so their pages cannot be restored.
+    WHERE mb_chapters.deleted_at IS NULL OR NOT COALESCE(
+        ('mangabox:admin-deleted', 'true')::mb_attribute = ANY(mb_chapters.attributes), false
+    )
     RETURNING mb_chapters.*, (xmax = 0) AS is_new
 ), pages_in AS (
     SELECT
@@ -216,7 +220,7 @@ WITH input AS (
                 i.chapter_id = c.id AND 
                 i.deleted_at IS NULL
         )
-    WHERE c.manga_id IN (
+    WHERE c.deleted_at IS NULL AND c.manga_id IN (
         SELECT id FROM upsert_manga
     )
 ), covers_upsert AS (
